@@ -161,6 +161,21 @@ class ImmichClient:
         info = self._tag_cache.get(value)
         return info.id if info else None
 
+    def find_tags_by_leaf(self, name: str) -> list[TagInfo]:
+        """Return every tag whose last path segment matches *name* (case-insensitive).
+
+        For "bird" this matches both a flat "bird" tag and a nested "ai:nature/bird" one —
+        useful when a caller knows the leaf concept but not its full hierarchical path.
+        """
+        if not self._tag_cache:
+            self.load_all_tags()
+        needle = name.rsplit("/", 1)[-1].removeprefix("ai:").lower()
+        return [
+            info
+            for info in self._tag_cache.values()
+            if info.value.rsplit("/", 1)[-1].lower() == needle
+        ]
+
     # ------------------------------------------------------------------ #
     # Asset search                                                          #
     # ------------------------------------------------------------------ #
@@ -271,6 +286,10 @@ class ImmichClient:
     def remove_tag_from_assets(self, tag_id: str, asset_ids: list[str]) -> None:
         if asset_ids:
             self._request("DELETE", f"/api/tags/{tag_id}/assets", body={"ids": asset_ids})
+
+    def delete_tag(self, tag_id: str) -> None:
+        """Delete a tag entirely (detaches it from every asset that carries it)."""
+        self._request("DELETE", f"/api/tags/{tag_id}")
 
     def update_description(self, asset_id: str, description: str) -> None:
         self._request("PUT", f"/api/assets/{asset_id}", body={"description": description})

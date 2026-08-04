@@ -122,8 +122,10 @@ def main() -> None:
         action="append",
         dest="tags",
         metavar="TAG_VALUE",
-        help="Restrict to assets with this tag (full hierarchical value, e.g. "
-        "ai:water/marine/boat). Repeatable; assets must carry all given tags.",
+        help="Restrict to assets with this tag. Accepts a full hierarchical value "
+        "(ai:water/marine/boat) or just the leaf concept (bird, ai:bird) — leaf names "
+        "are resolved against all tags and must match exactly one. Repeatable; assets "
+        "must carry all given tags.",
     )
     args = parser.parse_args()
 
@@ -141,10 +143,22 @@ def main() -> None:
         tag_ids = []
         for value in args.tags:
             tag_id = client.find_tag_id(value)
-            if tag_id is None:
+            if tag_id is not None:
+                tag_ids.append(tag_id)
+                continue
+
+            matches = client.find_tags_by_leaf(value)
+            if len(matches) == 1:
+                match = matches[0]
+                print(f"  '{value}' -> resolved to tag '{match.value}'", file=sys.stderr)
+                tag_ids.append(match.id)
+            elif len(matches) > 1:
+                options = ", ".join(sorted(m.value for m in matches))
+                print(f"ERROR: {value!r} is ambiguous, matches: {options}", file=sys.stderr)
+                sys.exit(1)
+            else:
                 print(f"ERROR: no such tag: {value!r}", file=sys.stderr)
                 sys.exit(1)
-            tag_ids.append(tag_id)
 
     print(f"Fetching {args.count} random images from {base_url} ...")
     items = fetch_random_images(client, args.count, tag_ids=tag_ids)

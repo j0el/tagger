@@ -15,6 +15,7 @@ __pycache__/
 # Generated reports
 tag_stats_*.csv
 tag_stats_*.json
+*.pdf
 
 # Secrets
 .env
