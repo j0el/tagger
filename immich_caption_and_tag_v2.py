@@ -60,6 +60,15 @@ AI_PREFIX = "ai:"
 # Argument parsing                                                     #
 # ------------------------------------------------------------------ #
 
+GEMINI_EXPORT_PREFIX = "Gemini_Generated_Image"
+
+
+def is_gemini_export(asset: AssetInfo) -> bool:
+    """Gemini exports carry a junk description (e.g. "Input ingredient 2"):
+    always re-caption them and replace any old ai: tags."""
+    return asset.file_name.startswith(GEMINI_EXPORT_PREFIX)
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Tag and caption Immich assets via the API using SigLIP + a local VLM."
@@ -615,7 +624,7 @@ def main() -> int:
             asset, vlm_bytes, ai_tags, preds = item
             new_description = asset.description
             captioned = False
-            if vlm and (not asset.description or args.reprocess_captions):
+            if vlm and (not asset.description or args.reprocess_captions or is_gemini_export(asset)):
                 try:
                     caption = vlm.caption(vlm_bytes, asset.people_names, caption_prompt)
                     if caption:
@@ -653,7 +662,7 @@ def main() -> int:
 
             try:
                 # In reprocess mode, remove stale ai: tags before assigning new ones
-                if args.reprocess_all:
+                if args.reprocess_all or is_gemini_export(asset):
                     old_tag_ids = client.get_asset_ai_tag_ids(asset.id)
                     for old_id in old_tag_ids:
                         client.remove_tag_from_assets(old_id, [asset.id])

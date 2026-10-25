@@ -20,7 +20,9 @@ For each asset the pipeline:
 
 Human-created tags are never touched: incremental runs only *add* tags, and reprocess runs
 remove/replace only tags whose value starts with `ai:`. Existing descriptions are kept unless
-`--reprocess-captions` is passed.
+`--reprocess-captions` is passed. Exception: assets whose filename starts with
+`Gemini_Generated_Image` (their exported description is junk) are always re-captioned and their
+old `ai:` tags replaced whenever they are processed.
 
 Results are checkpointed in a local SQLite cache keyed by a **model signature** (a hash of the
 models, labels, taxonomy, and thresholds), so interrupted runs resume where they left off and
