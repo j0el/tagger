@@ -1,0 +1,20 @@
+[Unit]
+Description=llama.cpp server for immich-tagger VLM captions (Qwen3-VL 32B Q4, Vulkan, GPU vision encoder)
+After=network-online.target
+
+[Service]
+User=ollama
+Group=ollama
+Environment="LD_LIBRARY_PATH=/usr/local/lib/ollama"
+Environment="GGML_BACKEND_PATH=/usr/local/lib/ollama/vulkan/libggml-vulkan.so"
+ExecStart=/usr/local/lib/ollama/llama-server \
+  --model /opt/models/qwen3vl32b/Qwen3VL-32B-Instruct-Q4_K_M.gguf \
+  --mmproj /opt/models/qwen3vl32b/mmproj-Qwen3VL-32B-Instruct-F16.gguf \
+  --port 8082 --host 127.0.0.1 --no-webui --offline \
+  -c 6144 -np 1 -ngl 48 \
+  --image-min-tokens 512 --cache-ram 0 --flash-attn auto -b 1024 -ub 1024
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

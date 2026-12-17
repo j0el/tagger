@@ -1,0 +1,11 @@
+# Host crontab for this project (crontab -e). Paths are those of the deployed machine.
+# Nightly incremental run, 06:00 UTC. flock makes it a no-op while a backfill holds the lock.
+0 6 * * * flock -n /tmp/immich_reprocess_all.lock /bin/bash /home/jberman/Projects/immich-tagger/run_daily_new_images.sh >> /home/jberman/Projects/immich-tagger/logs/daily_new_images.log 2>&1
+# Hourly health snapshot and cache checkpoint
+5 * * * * /usr/bin/python3 /home/jberman/Projects/immich-tagger/health_snapshot.py >> /home/jberman/Projects/immich-tagger/logs/health.log 2>&1
+30 * * * * /usr/bin/python3 /home/jberman/Projects/immich-tagger/checkpoint_cache.py >> /home/jberman/Projects/immich-tagger/logs/checkpoint.log 2>&1
+# Resume after a reboot (cheap skip-pass once everything is done)
+@reboot sleep 90 && /bin/bash /home/jberman/Projects/immich-tagger/run_reprocess_all.sh >> /home/jberman/Projects/immich-tagger/logs/reprocess_all.log 2>&1
+@reboot sleep 150 && /bin/bash /home/jberman/Projects/immich-tagger/run_geolocate.sh >> /home/jberman/Projects/immich-tagger/logs/geolocate.log 2>&1
+# Unrelated to tagging: restart the reverse-proxy container if it stops (deploy/nginx_watchdog.sh -> ~/bin/)
+* * * * * /home/jberman/bin/nginx_watchdog.sh

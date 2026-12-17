@@ -52,7 +52,7 @@ except Exception:
 # ------------------------------------------------------------------ #
 
 DEFAULT_ZERO_SHOT_MODEL = "google/siglip-so400m-patch14-384"
-DEFAULT_VLM_MODEL = "qwen2.5vl:7b"
+DEFAULT_VLM_MODEL = "qwen3vl:32b"
 AI_PREFIX = "ai:"
 
 
@@ -99,7 +99,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--skip-captioning", action="store_true",
                    help="Skip VLM caption generation entirely.")
     p.add_argument("--vlm-model", default=DEFAULT_VLM_MODEL,
-                   help="Ollama model name for captioning (default: qwen2.5vl:7b).")
+                   help="Ollama model name for captioning (default: qwen3vl:32b).")
     p.add_argument("--vlm-url", default="http://localhost:11434",
                    help="VLM server base URL.")
     p.add_argument("--vlm-api", choices=["ollama", "openai"], default="ollama",
@@ -626,7 +626,7 @@ def main() -> int:
             captioned = False
             if vlm and (not asset.description or args.reprocess_captions or is_gemini_export(asset)):
                 try:
-                    caption = vlm.caption(vlm_bytes, asset.people_names, caption_prompt)
+                    caption = vlm.caption(vlm_bytes, asset.people_names, asset.location, caption_prompt)
                     if caption:
                         new_description = caption
                         captioned = True

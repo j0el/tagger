@@ -1,5 +1,8 @@
 # Switching to a machine with an NVIDIA or Intel GPU
 
+> The model, `-ngl`, `-np`, context and image-token settings in `deploy/llama-vlm.service` are tuned
+> for a 27 GB shared-memory machine running Qwen3-VL 32B; retune them for other hardware.
+
 This pipeline has exactly two GPU-dependent pieces: the `llama-vlm` systemd service
 (VLM captions) and the SigLIP zero-shot model in `immich_caption_and_tag_v2.py`.
 Everything else (run scripts, Immich API code, cache, cron) is GPU-agnostic.

@@ -11,6 +11,7 @@ from typing import Optional
 DEFAULT_CAPTION_PROMPT = """\
 Write one natural sentence describing this photo.
 {people_clause}
+{location_clause}
 If you see an animal or bird, identify the specific species (e.g. the exact bird or animal name, not just 'bird' or 'animal').
 Start the sentence directly — do not begin with 'The image shows', 'A photo of', 'This is', or 'In this image'.\
 """
@@ -49,6 +50,7 @@ class OllamaVLM:
         self,
         image_bytes: bytes,
         people_names: list[str],
+        location: Optional[str] = None,
         prompt_template: str = DEFAULT_CAPTION_PROMPT,
     ) -> Optional[str]:
         """Generate a caption for the image.
@@ -67,7 +69,14 @@ class OllamaVLM:
         else:
             people_clause = ""
 
-        prompt = prompt_template.format(people_clause=people_clause).strip()
+        location_clause = (
+            f"The photo was taken in {location} (from GPS metadata). "
+            f"Work the place name into the sentence naturally when it fits (e.g. the city or landmark region); "
+            f"do not invent more specific locations than the image supports."
+            if location else ""
+        )
+        prompt = prompt_template.format(
+            people_clause=people_clause, location_clause=location_clause).strip()
         # Collapse blank line left by empty people_clause
         prompt = "\n".join(line for line in prompt.splitlines() if line.strip())
 
@@ -85,7 +94,7 @@ class OllamaVLM:
                         ],
                     }
                 ],
-                "max_tokens": 120,
+                "max_tokens": 160,
                 "temperature": self.temperature,
             }
         else:

@@ -13,7 +13,7 @@ For each asset the pipeline:
 2. runs SigLIP zero-shot classification against a curated list of ~330 candidate labels,
 3. maps the winning labels into a hierarchical taxonomy and assigns them as `ai:`-prefixed
    Immich tags (creating parent tags as needed, so Immich shows a browsable tree),
-4. generates a one-sentence caption with a local Qwen2.5-VL vision-language model — with the
+4. generates a one-sentence caption with a local Qwen3-VL vision-language model — with the
    names of people Immich face recognition has already identified injected into the prompt,
    so captions say "Joel and Sam at the beach" instead of "two people at the beach",
 5. writes the tags and the caption (asset description) back via the API.
@@ -49,6 +49,11 @@ Everything current lives at the top level. Each Python file carries a docstring 
 | `run_daily_new_images.sh` | Incremental run: processes assets created since the last run. This is the nightly cron job. |
 | `run_reprocess_all.sh` | Full-library job: incremental pass first, then a `--reprocess-all --reprocess-captions` backfill. flock-guarded so overlapping invocations no-op. Used for the initial backfill and for re-tagging after taxonomy/model changes. |
 | `health_snapshot.py` | One-line hourly system snapshot (temps, memory, PSI pressure, GPU busy, images tagged total/last-hour), cron-run at :05, appends to `logs/health.log`. Stdlib-only. |
+| `geolocate_landmarks.py`, `run_geolocate.sh` | Landmark geolocation for photos without GPS (see below). |
+| `reapply_landmarks.py` | Restores `*Likely location:` notes after a recaption. |
+| `checkpoint_cache.py` | Hourly copy of both SQLite caches to `~/backups/cache-checkpoints/` (keeps 48). |
+| `keep_immich_awake.sh` | Sourced by the run scripts to stop the idle gate shutting Immich down mid-job. |
+| `deploy/` | llama-vlm unit, crontab copy and container watchdog. |
 
 ### Utilities
 
@@ -111,60 +116,29 @@ environment (and falls back to reading `.env` itself).
 
 ### 3. VLM caption server (llama-server + Vulkan)
 
-Captions use **Qwen2.5-VL 7B** served by **llama.cpp's `llama-server`** with the Vulkan backend,
-so both the language model and the vision encoder run on the iGPU. (Plain Ollama also works via
-`--vlm-api ollama`, but Ollama refuses to offload the qwen2.5-vl vision encoder on shared-memory
-iGPUs, leaving CLIP on CPU at ~14 s/image — llama-server with Vulkan is ~2× faster end to end.)
-
-Install Ollama once just to download the model weights (a single GGUF containing both the LLM and
-the vision tensors), then serve that blob with the `llama-server` binary Ollama ships:
+Captions use **Qwen3-VL 32B (Q4_K_M)** served by **llama.cpp's `llama-server`** (the binary Ollama
+ships) with the Vulkan backend. Plain Ollama is not used for captioning.
 
 ```bash
-curl -fsSL https://ollama.com/install.sh | sh
-ollama pull qwen2.5vl:7b
-# Find the model blob path (the "vnd.ollama.image.model" digest):
-python3 -m json.tool /usr/share/ollama/.ollama/models/manifests/registry.ollama.ai/library/qwen2.5vl/7b
+curl -fsSL https://ollama.com/install.sh | sh      # provides llama-server and the ollama user
+sudo mkdir -p /opt/models/qwen3vl32b && sudo chown $USER /opt/models/qwen3vl32b
+cd /opt/models/qwen3vl32b
+for f in Qwen3VL-32B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-32B-Instruct-F16.gguf; do
+  curl -L -C - -O https://huggingface.co/Qwen/Qwen3-VL-32B-Instruct-GGUF/resolve/main/$f
+done                                               # about 21 GB
+sudo cp deploy/llama-vlm.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now llama-vlm
+curl http://localhost:8082/health                  # {"status":"ok"} once loaded (1-2 min)
 ```
 
-Systemd unit (`/etc/systemd/system/llama-vlm.service`) as currently deployed — substitute the
-blob digest from the manifest above:
+Server flags that matter on this 27 GB shared-memory machine:
 
-```ini
-[Unit]
-Description=llama.cpp server for immich-tagger VLM captions (Vulkan, GPU vision encoder)
-After=network-online.target
+- `-np 1` and `-ngl 48` - one slot, partial GPU offload. Must match `--vlm-workers 1`.
+- `-c 6144` and `--image-min-tokens 512` - larger values crashed the GPU (`ErrorDeviceLost`) in testing.
+- `--cache-ram 0` - **keep this.** The default 8 GB prompt cache is useless for captioning and
+  got the server OOM-killed during the backfill.
 
-[Service]
-User=ollama
-Group=ollama
-Environment="LD_LIBRARY_PATH=/usr/local/lib/ollama"
-Environment="GGML_BACKEND_PATH=/usr/local/lib/ollama/vulkan/libggml-vulkan.so"
-ExecStart=/usr/local/lib/ollama/llama-server \
-  --model /usr/share/ollama/.ollama/models/blobs/sha256-a99b7f834d754b88f122d865f32758ba9f0994a83f8363df2c1e71c17605a025 \
-  --mmproj /usr/share/ollama/.ollama/models/blobs/sha256-a99b7f834d754b88f122d865f32758ba9f0994a83f8363df2c1e71c17605a025 \
-  --port 8082 --host 127.0.0.1 --no-webui --offline \
-  -c 8192 -np 2 -ngl 99 \
-  --image-min-tokens 1024 --flash-attn auto -b 1024 -ub 1024
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Server flags that matter:
-
-- `-np 2` — two parallel slots; must match the pipeline's `--vlm-workers` (default 2).
-- `-c 8192` — context split across the slots; each image costs ~1.2k tokens.
-- `-ngl 99` — offload all layers to the GPU (Vulkan).
-- `--image-min-tokens 1024` — floor on vision tokens so small images still caption well.
-- `--mmproj` points at the same GGUF as `--model` because the Ollama qwen2.5vl blob bundles the
-  vision projector in the one file.
-
-```bash
-sudo systemctl enable --now llama-vlm
-curl http://localhost:8082/health   # → {"status":"ok"}
-```
+Throughput is about 110 photos an hour; a full ~18k recaption takes about 7 days.
 
 ## Running
 
@@ -211,24 +185,32 @@ uv run python immich_caption_and_tag_v2.py \
 To find an asset ID, search `POST /api/search/metadata` by `originalFileName` — the
 UUID-looking segment in the on-disk storage path is a checksum shard, *not* the asset ID.
 
-### Scheduling (current crontab)
+### Scheduling
 
-```cron
-# Nightly incremental run, 06:00 UTC (= 11 PM Pacific). flock makes it no-op if a
-# reprocess/backfill run still holds the lock.
-0 6 * * * flock -n /tmp/immich_reprocess_all.lock /bin/bash /home/jberman/Projects/immich-tagger/run_daily_new_images.sh >> /home/jberman/Projects/immich-tagger/logs/daily_new_images.log 2>&1
+The crontab lives on the host; a copy to restore from is in `deploy/crontab.example`.
+Reboot survival also needs `cron`, `docker` and `llama-vlm` enabled at boot.
 
-# Resume the full backfill after a reboot. Once the backfill is complete this is a
-# cheap skip-pass (everything cached); kept as a safety net.
-@reboot sleep 60 && /bin/bash /home/jberman/Projects/immich-tagger/run_reprocess_all.sh >> /home/jberman/Projects/immich-tagger/logs/reprocess_all.log 2>&1
+Both run scripts source `keep_immich_awake.sh`: the reverse proxy's idle gate stops Immich after
+30 minutes without web visits and cannot see these jobs, so they wake it and keep pinging it.
+On a machine without that gate, remove the `source` line.
 
-# Hourly one-line health snapshot
-5 * * * * /usr/bin/python3 /home/jberman/Projects/immich-tagger/health_snapshot.py >> /home/jberman/Projects/immich-tagger/logs/health.log 2>&1
+Unattended upgrades can restart a transient `systemd-run` job; it resumes from the cache.
+
+### Landmark geolocation (one-off, not part of the nightly run)
+
+For photos with no GPS, `geolocate_landmarks.py` asks the caption model for world-famous landmarks
+or places named by legible text, verifies the answer in a second pass, appends
+`*Likely location: <place>.` to the caption and sets the asset's coordinates (looked up by place
+name on OpenStreetMap Nominatim; no photo data is sent). Results are in `.geolocate_cache.sqlite3`.
+
+```bash
+./run_geolocate.sh                                  # resumable
+uv run python geolocate_landmarks.py --sample --dry-run --limit 40   # preview
 ```
 
-The crontab lives only on the host (`crontab -l`), not in this repo — re-add these lines when
-rebuilding the machine. Reboot survival also requires `cron` and `docker` enabled at boot and
-`restart: always` on the Immich containers (the default).
+Recaptioning overwrites descriptions; `reapply_landmarks.py` (run at the end of
+`run_reprocess_all.sh`) puts the notes back. The prompts were tuned with the earlier 8B model, so preview
+with `--sample --dry-run` before running the pass again with a different model.
 
 ## Parameter reference
 
@@ -261,11 +243,11 @@ All flags of `immich_caption_and_tag_v2.py`, with defaults:
 | --- | --- | --- |
 | `--device` | `auto` | `auto`/`cuda`/`cpu` for SigLIP (auto → CPU on this box; torch build has no ROCm). |
 | `--zero-shot-model` | `google/siglip-so400m-patch14-384` | HF model for zero-shot tagging. |
-| `--vlm-model` | `qwen2.5vl:7b` | Model name sent to the VLM server (llama-server ignores it — it serves one model — but Ollama uses it). |
+| `--vlm-model` | `qwen3vl:32b` | Model name sent to the VLM server (llama-server ignores it — it serves one model — but Ollama uses it). |
 | `--vlm-url` | `http://localhost:11434` | VLM server base URL. **The run scripts pass `http://localhost:8082`** (llama-server). |
 | `--vlm-api` | `ollama` | `ollama` (`/api/chat`) or `openai` (`/v1/chat/completions`). **The run scripts pass `openai`.** |
 | `--vlm-timeout` | 120 | Seconds to wait per caption. |
-| `--vlm-workers` | 2 | Concurrent caption requests; match the server's parallel slots (`-np`). 1 = serial. |
+| `--vlm-workers` | 2 | Concurrent caption requests; match the server's parallel slots (`-np`). The run scripts pass 1. |
 | `--caption-prompt` | built-in | Override the caption prompt template; `{people_clause}` is replaced with the names sentence. |
 | `--skip-captioning` | off | Tags only, no VLM. |
 
@@ -281,7 +263,7 @@ All flags of `immich_caption_and_tag_v2.py`, with defaults:
 | `--fallback-relative-threshold` | 0.50 | Relative floor for the fallback pass. |
 | `--fallback-top-k` | 3 | Max labels from the fallback pass. |
 | `--max-side` | 768 | Long-side pixel cap for images fed to SigLIP. |
-| `--vlm-max-side` | 1024 | Long-side cap for images sent to the VLM (qwen2.5-vl cost grows linearly with pixels; full 1440 px previews caption 3–4× slower). |
+| `--vlm-max-side` | 1024 | Long-side cap for images sent to the VLM (vision-model cost grows linearly with pixels; full 1440 px previews caption 3–4× slower). |
 
 ### Output
 
@@ -304,18 +286,18 @@ All flags of `immich_caption_and_tag_v2.py`, with defaults:
   labels. If nothing survives, a fallback pass over the *same* scores applies looser floors
   (0.20 / 50%, up to 3 labels) so most images get at least something.
 
-### Captioning: Qwen2.5-VL 7B via llama-server
+### Captioning: Qwen3-VL 32B via llama-server
 
 - Served on `localhost:8082` by the `llama-vlm` systemd service (Vulkan, fully on the
-  Radeon 890M iGPU — including the vision encoder, which is why llama-server is used instead
-  of Ollama).
-- Request parameters: OpenAI chat-completions format, `temperature 0.3`, `max_tokens 120`,
+  Radeon 890M iGPU).
+- Request parameters: OpenAI chat-completions format, `temperature 0.3`, `max_tokens 160`,
   image resized to ≤ 1024 px long side and sent as base64 JPEG (quality 90).
 - The default prompt (in `vlm_backend.py`):
 
   ```text
   Write one natural sentence describing this photo.
   {people_clause}
+  {location_clause}
   If you see an animal or bird, identify the specific species (e.g. the exact bird or animal name, not just 'bird' or 'animal').
   Start the sentence directly — do not begin with 'The image shows', 'A photo of', 'This is', or 'In this image'.
   ```
@@ -327,7 +309,8 @@ All flags of `immich_caption_and_tag_v2.py`, with defaults:
   sentence — do NOT output just a name alone.
   ```
 
-  Otherwise the line is dropped. Override the whole template with `--caption-prompt`.
+  Otherwise the line is dropped. `{location_clause}` likewise adds the city, state and country
+  from the photo's GPS data when Immich has them. Override the whole template with `--caption-prompt`.
 
 ### Pipeline concurrency
 
@@ -485,6 +468,12 @@ Notes:
 - Adding a label to `labels_curated_hierarchical.txt` without a row in
   `labels_taxonomy_map.csv` yields a flat `ai:<label>` tag; add the CSV row to place it in
   the hierarchy.
+
+## Known limitation: failed captions are cached as done
+
+If the VLM server is unreachable or times out mid-run, the asset keeps its old description but is
+still recorded as processed. To requeue, delete the `asset_cache` rows (current `model_sig`) whose
+description equals the previous one, then rerun. Export descriptions before changing models.
 
 ## Monitoring
 

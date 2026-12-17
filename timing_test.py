@@ -41,7 +41,7 @@ def timed_caption(vlm: OllamaVLM, image_bytes: bytes, people: list[str]) -> tupl
     else:
         people_clause = ""
 
-    prompt = DEFAULT_CAPTION_PROMPT.format(people_clause=people_clause).strip()
+    prompt = DEFAULT_CAPTION_PROMPT.format(people_clause=people_clause, location_clause="").strip()
     prompt = "\n".join(line for line in prompt.splitlines() if line.strip())
 
     body = {

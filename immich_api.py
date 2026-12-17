@@ -36,6 +36,8 @@ class AssetInfo:
     description: Optional[str]
     people_names: list[str]
     asset_type: str = "IMAGE"  # Immich AssetTypeEnum: IMAGE / VIDEO / AUDIO / OTHER
+    has_gps: bool = False
+    location: Optional[str] = None  # "City, State, Country" from Immich reverse geocoding (GPS only)
 
 
 @dataclass
@@ -244,6 +246,11 @@ class ImmichClient:
             description = exif.get("description") or None
 
         people_names = [p["name"] for p in item.get("people", []) if p.get("name")]
+        location: Optional[str] = None
+        if exif := item.get("exifInfo"):
+            parts = [exif.get(k) for k in ("city", "state", "country")]
+            parts = [x for x in parts if x]
+            location = ", ".join(parts) or None
 
         return AssetInfo(
             id=item["id"],
@@ -251,6 +258,8 @@ class ImmichClient:
             file_name=item.get("originalFileName", ""),
             description=description,
             people_names=people_names,
+            location=location,
+            has_gps=bool(item.get("exifInfo") and item["exifInfo"].get("latitude") is not None),
             asset_type=item.get("type", "IMAGE"),
         )
 
