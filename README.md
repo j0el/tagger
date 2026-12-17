@@ -53,7 +53,7 @@ Everything current lives at the top level. Each Python file carries a docstring 
 | `reapply_landmarks.py` | Restores `*Likely location:` notes after a recaption. |
 | `checkpoint_cache.py` | Hourly copy of both SQLite caches to `~/backups/cache-checkpoints/` (keeps 48). |
 | `keep_immich_awake.sh` | Sourced by the run scripts to stop the idle gate shutting Immich down mid-job. |
-| `deploy/` | llama-vlm unit, crontab copy and container watchdog. |
+| `deploy/` | llama-vlm unit and crontab copy. |
 
 ### Utilities
 

@@ -7,5 +7,3 @@
 # Resume after a reboot (cheap skip-pass once everything is done)
 @reboot sleep 90 && /bin/bash /home/jberman/Projects/immich-tagger/run_reprocess_all.sh >> /home/jberman/Projects/immich-tagger/logs/reprocess_all.log 2>&1
 @reboot sleep 150 && /bin/bash /home/jberman/Projects/immich-tagger/run_geolocate.sh >> /home/jberman/Projects/immich-tagger/logs/geolocate.log 2>&1
-# Unrelated to tagging: restart the reverse-proxy container if it stops (deploy/nginx_watchdog.sh -> ~/bin/)
-* * * * * /home/jberman/bin/nginx_watchdog.sh
