@@ -36,6 +36,31 @@ from immich_api import ImmichClient, load_dotenv
 from immich_caption_and_tag_v2 import normalize_image_for_model
 
 MARKER = "Likely location:"
+MARK = "*" + MARKER  # asterisk = place was inferred by the model, not from GPS
+_geo_lock = threading.Lock()
+_last_geo = [0.0]
+
+
+def geocode(place: str):
+    """Place name -> (lat, lon) via OpenStreetMap Nominatim (sends only the place name). 1 req/s."""
+    import urllib.parse
+    for q in (place, ", ".join(place.split(",")[-2:])):
+        with _geo_lock:
+            time.sleep(max(0, 1.1 - (time.time() - _last_geo[0])))
+            _last_geo[0] = time.time()
+            try:
+                req = urllib.request.Request(
+                    "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + urllib.parse.quote(q),
+                    headers={"User-Agent": "personal-photo-tagger"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    d = json.loads(r.read())
+            except Exception:
+                d = []
+        if d:
+            return float(d[0]["lat"]), float(d[0]["lon"])
+        if "," not in place:
+            break
+    return None
 DB_PATH = ".geolocate_cache.sqlite3"
 PROMPT_VERSION = "v2"
 
@@ -89,6 +114,7 @@ def init_db(path: str) -> sqlite3.Connection:
     conn.execute("""CREATE TABLE IF NOT EXISTS geo (
         asset_id TEXT PRIMARY KEY, prompt_version TEXT, status TEXT, place TEXT,
         confidence TEXT, ts REAL)""")
+    conn.execute("CREATE TABLE IF NOT EXISTS geo_coords (asset_id TEXT PRIMARY KEY, lat REAL, lon REAL)")
     conn.commit()
     return conn
 
@@ -112,7 +138,7 @@ def main() -> int:
     load_dotenv()
     client = ImmichClient(os.environ["IMMICH_URL"], os.environ["IMMICH_API_KEY"])
     conn = init_db(args.db_path)
-    done = {r[0] for r in conn.execute("SELECT asset_id FROM geo WHERE status IN ('none','no_caption') OR prompt_version=?", (PROMPT_VERSION,))}
+    done = {r[0] for r in conn.execute("SELECT asset_id FROM geo WHERE status IN ('none','no_caption','nogeocode') OR prompt_version=?", (PROMPT_VERSION,))}
 
     if args.sample:
         source = (a for a in client.search_random(500))
@@ -155,11 +181,17 @@ def main() -> int:
                                 VERIFY_PROMPT.format(place=place, evidence=evidence))
                     ok = bool(v and v.get("verified") is True)
                 status = "found" if ok else "none"
+                coords = geocode(place) if ok else None
+                if ok and coords is None:
+                    ok = False
+                    status = "nogeocode"
                 if ok and not args.dry_run:
                     cur = client.get_asset_by_id(a.id).description or ""
-                    base = re.sub(rf"\s*{re.escape(MARKER)}.*$", "", cur, flags=re.S).rstrip()
+                    base = re.sub(rf"\s*\*?{re.escape(MARKER)}.*$", "", cur, flags=re.S).rstrip()
                     if base:  # never create a caption that is only a location
-                        client.update_description(a.id, f"{base} {MARKER} {place}.")
+                        client.update_description(a.id, f"{base} {MARK} {place}.")
+                        client._request("PUT", f"/api/assets/{a.id}",
+                                        body={"latitude": coords[0], "longitude": coords[1]})
                     else:
                         status = "no_caption"
                 with lock:
@@ -168,9 +200,11 @@ def main() -> int:
                     if not args.dry_run:
                         conn.execute("INSERT OR REPLACE INTO geo VALUES (?,?,?,?,?,?)",
                                      (a.id, PROMPT_VERSION, status, place if ok else "", conf, time.time()))
+                        if ok and coords:
+                            conn.execute("INSERT OR REPLACE INTO geo_coords VALUES (?,?,?)", (a.id, coords[0], coords[1]))
                         conn.commit()
                     if ok or args.dry_run:
-                        print(f"{a.id} {status} [{conf}] {place!r} ev={evidence[:80]!r} | {(a.description or '')[:110]}", flush=True)
+                        print(f"{a.id} {status} [{conf}] {place!r} {coords} ev={evidence[:80]!r} | {(a.description or '')[:110]}", flush=True)
                     if stats["seen"] % 100 == 0:
                         print(f"progress {stats}", flush=True)
             except Exception as exc:  # leave uncached so it is retried next run
